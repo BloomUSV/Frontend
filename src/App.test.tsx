@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App';
 import { useAuth } from './context/AuthContext';
+import { useResourceList } from './hooks/useResourceList';
 import * as reservationService from './services/reservationService';
+import * as waitlistService from './services/waitlistService';
 import type { AuthUser } from './types/resource';
 
 vi.mock('./context/AuthContext', () => ({
@@ -15,13 +17,13 @@ vi.mock('./context/AuthContext', () => ({
 }));
 
 vi.mock('./hooks/useResourceList', () => ({
-  useResourceList: () => ({
+  useResourceList: vi.fn(() => ({
     resources: [],
     pagination: { page: 1, pageSize: 100, totalItems: 0, totalPages: 0 },
     loading: false,
     error: null,
     refresh: vi.fn(),
-  }),
+  })),
 }));
 
 vi.mock('./services/userService', () => ({
@@ -35,6 +37,13 @@ vi.mock('./services/reservationService', () => ({
   listReservations: vi.fn().mockResolvedValue([]),
   reviewReservation: vi.fn(),
   updateReservation: vi.fn(),
+}));
+
+vi.mock('./services/waitlistService', () => ({
+  createWaitlistEntry: vi.fn(),
+  listWaitlist: vi.fn().mockResolvedValue([]),
+  removeWaitlistEntry: vi.fn(),
+  updateWaitlistEntry: vi.fn(),
 }));
 
 vi.mock('./components/ResourceManagement', () => ({
@@ -82,6 +91,33 @@ function renderUnauthenticated(
 describe('role-based navigation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('loads calendar resources only after authentication is available', () => {
+    const { rerender } = renderUnauthenticated();
+
+    expect(useResourceList).toHaveBeenCalledWith(
+      { pageSize: 100 },
+      false,
+      false,
+    );
+
+    vi.mocked(useResourceList).mockClear();
+    vi.mocked(useAuth).mockReturnValue({
+      user,
+      isLoading: false,
+      error: null,
+      login: vi.fn(),
+      register: vi.fn(),
+      logout: vi.fn(),
+    });
+    rerender(<App />);
+
+    expect(useResourceList).toHaveBeenCalledWith(
+      { pageSize: 100 },
+      false,
+      true,
+    );
   });
 
   it('hides manager and administrator navigation from regular users', () => {
@@ -229,6 +265,54 @@ describe('role-based navigation', () => {
 
     fireEvent.change(start, { target: { value: startMinimum } });
     expect(end.getAttribute('min')! > startMinimum!).toBe(true);
+  });
+
+  it('lets users edit active waitlist preferences', async () => {
+    const entry = {
+      id: 'waitlist-1',
+      userId: user.id,
+      resourceId: 'resource-1',
+      desiredStart: '2026-12-01T10:00:00Z',
+      desiredEnd: '2026-12-01T11:00:00Z',
+      requirements: { gpuNodes: 4 },
+      status: 'waiting' as const,
+      resourceName: 'Microscope',
+      position: 2,
+      createdAt: '2026-11-20T10:00:00Z',
+      updatedAt: '2026-11-20T10:00:00Z',
+    };
+    vi.mocked(waitlistService.listWaitlist).mockResolvedValue([entry]);
+    vi.mocked(waitlistService.updateWaitlistEntry).mockResolvedValue(entry);
+
+    renderAs('user');
+    fireEvent.click(
+      within(
+        screen.getByRole('navigation', { name: 'Navigare principală' }),
+      ).getByRole('button', { name: 'Lista de așteptare' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Modifică preferințele' }),
+    );
+
+    expect(screen.getByLabelText('Cerințe suplimentare (JSON)')).toHaveValue(
+      '{\n  "gpuNodes": 4\n}',
+    );
+    fireEvent.change(screen.getByLabelText('Cerințe suplimentare (JSON)'), {
+      target: { value: '{\n  "gpuNodes": 8\n}' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Salvează modificările' }),
+    );
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Preferințele au fost actualizate.',
+    );
+    expect(waitlistService.updateWaitlistEntry).toHaveBeenCalledWith(
+      entry.id,
+      expect.objectContaining({
+        requirements: { gpuNodes: 8 },
+      }),
+    );
   });
 
   it('creates an account and immediately signs into the new account', async () => {

@@ -1,4 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useResourceList } from './hooks/useResourceList';
 import { getApiErrorMessage } from './services/apiError';
@@ -14,6 +21,7 @@ import {
   createWaitlistEntry,
   listWaitlist,
   removeWaitlistEntry,
+  updateWaitlistEntry,
 } from './services/waitlistService';
 import {
   listNotifications,
@@ -28,7 +36,14 @@ import {
   updateRule,
 } from './services/ruleService';
 import { listUsers, updateUser } from './services/userService';
-import type { AuthUser, Resource, ResourceType } from './types/resource';
+import type {
+  AuthUser,
+  Resource,
+  ResourceType,
+  WaitlistEntry,
+  WaitlistEntryInput,
+  WaitlistEntryStatus,
+} from './types/resource';
 import Calendar from './components/Calendar';
 import './components/ApiAlert.css';
 
@@ -1246,54 +1261,181 @@ function Feedback({
 
 function WaitlistPage({
   onBook,
+  refreshKey,
 }: {
   onBook: (preset?: {
     resourceId: string;
     startsAt: string;
     endsAt: string;
   }) => void;
+  refreshKey: number;
 }) {
-  const [entries, setEntries] = useState<
-    import('./types/resource').WaitlistEntry[]
-  >([]);
+  const [entries, setEntries] = useState<WaitlistEntry[]>([]);
   const [resourceId, setResourceId] = useState('');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [requirementsText, setRequirementsText] = useState('{}');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [resourceFilter, setResourceFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<WaitlistEntryStatus | ''>(
+    '',
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingEntryId, setPendingEntryId] = useState<string | null>(null);
   const minDateTime = getCurrentDateTimeMinimum();
   const { resources } = useResourceList({ pageSize: 100 });
-  const refresh = () =>
-    listWaitlist()
-      .then(setEntries)
-      .catch((requestError) =>
-        setError(
-          getApiErrorMessage(requestError, 'Lista nu poate fi încărcată'),
-        ),
+
+  const refresh = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const result = await listWaitlist({
+        resourceId: resourceFilter || undefined,
+        status: statusFilter || undefined,
+      });
+      setEntries(result);
+    } catch (requestError) {
+      setLoadError(
+        getApiErrorMessage(requestError, 'Lista nu poate fi încărcată'),
       );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [resourceFilter, statusFilter]);
+
   useEffect(() => {
-    refresh();
-  }, []);
+    let active = true;
+    listWaitlist({
+      resourceId: resourceFilter || undefined,
+      status: statusFilter || undefined,
+    })
+      .then((result) => {
+        if (active) {
+          setEntries(result);
+          setLoadError(null);
+        }
+      })
+      .catch((requestError) => {
+        if (active) {
+          setLoadError(
+            getApiErrorMessage(requestError, 'Lista nu poate fi încărcată'),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [refreshKey, resourceFilter, statusFilter]);
+
+  function resetForm() {
+    setEditingId(null);
+    setResourceId('');
+    setStart('');
+    setEnd('');
+    setRequirementsText('{}');
+  }
+
+  function editEntry(entry: WaitlistEntry) {
+    setEditingId(entry.id);
+    setResourceId(entry.resourceId);
+    setStart(getLocalDateTimeInputValue(new Date(entry.desiredStart)));
+    setEnd(getLocalDateTimeInputValue(new Date(entry.desiredEnd)));
+    setRequirementsText(JSON.stringify(entry.requirements, null, 2));
+    setActionError(null);
+    setNotice(null);
+  }
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    setActionError(null);
+    setNotice(null);
+
+    let requirements: Record<string, unknown>;
     try {
-      await createWaitlistEntry({
-        resourceId,
-        desiredStart: new Date(start).toISOString(),
-        desiredEnd: new Date(end).toISOString(),
-      });
-      await refresh();
-      setResourceId('');
-      setStart('');
-      setEnd('');
-    } catch (requestError) {
-      setError(
-        getApiErrorMessage(
-          requestError,
-          'Înregistrarea nu a putut fi adăugată',
-        ),
+      const parsed: unknown = JSON.parse(requirementsText || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Preferințele trebuie să fie un obiect JSON.');
+      }
+      requirements = parsed as Record<string, unknown>;
+    } catch {
+      setActionError('Introdu un obiect JSON valid pentru cerințe.');
+      return;
+    }
+
+    const desiredStart = new Date(start);
+    const desiredEnd = new Date(end);
+    if (
+      isNaN(desiredStart.getTime()) ||
+      isNaN(desiredEnd.getTime()) ||
+      desiredStart < new Date() ||
+      desiredStart >= desiredEnd
+    ) {
+      setActionError(
+        'Alege un interval viitor cu sfârșitul ulterior începutului.',
       );
+      return;
+    }
+
+    const input: WaitlistEntryInput = {
+      desiredStart: desiredStart.toISOString(),
+      desiredEnd: desiredEnd.toISOString(),
+      requirements,
+    };
+
+    setIsSubmitting(true);
+    try {
+      if (editingId) {
+        await updateWaitlistEntry(editingId, input);
+        setNotice('Preferințele au fost actualizate.');
+      } else {
+        await createWaitlistEntry({ resourceId, ...input });
+        setNotice('Preferința a fost adăugată în listă.');
+      }
+      resetForm();
+      await refresh();
+    } catch (requestError) {
+      setActionError(
+        getApiErrorMessage(requestError, 'Preferința nu a putut fi salvată'),
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   };
+
+  async function withdrawEntry(id: string) {
+    setActionError(null);
+    setNotice(null);
+    setPendingEntryId(id);
+    try {
+      await removeWaitlistEntry(id);
+      setNotice('Preferința a fost retrasă.');
+      await refresh();
+    } catch (requestError) {
+      setActionError(
+        getApiErrorMessage(requestError, 'Înregistrarea nu a putut fi retrasă'),
+      );
+    } finally {
+      setPendingEntryId(null);
+    }
+  }
+
+  const statusLabels: Record<WaitlistEntryStatus, string> = {
+    waiting: 'Așteaptă disponibilitate',
+    notified: 'Interval disponibil',
+    confirmed: 'Rezervat',
+    expired: 'Retras sau expirat',
+  };
+
   return (
     <>
       <Header
@@ -1316,25 +1458,33 @@ function WaitlistPage({
           <form className="panel waitlist-form" onSubmit={submit}>
             <div className="panel-head">
               <div>
-                <h2>Adaugă o preferință</h2>
-                <p>Selectează exact intervalul dorit.</p>
+                <h2>
+                  {editingId ? 'Modifică preferințele' : 'Adaugă o preferință'}
+                </h2>
+                <p>
+                  {editingId
+                    ? 'Actualizează intervalul și cerințele.'
+                    : 'Selectează resursa și intervalul dorit.'}
+                </p>
               </div>
             </div>
-            <label>
-              Resursă
-              <select
-                required
-                value={resourceId}
-                onChange={(event) => setResourceId(event.target.value)}
-              >
-                <option value="">Selectează o resursă</option>
-                {resources.map((resource) => (
-                  <option key={resource.id} value={resource.id}>
-                    {resource.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!editingId && (
+              <label>
+                Resursă
+                <select
+                  required
+                  value={resourceId}
+                  onChange={(event) => setResourceId(event.target.value)}
+                >
+                  <option value="">Selectează o resursă</option>
+                  {resources.map((resource) => (
+                    <option key={resource.id} value={resource.id}>
+                      {resource.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div className="waitlist-time-grid">
               <label>
                 Început
@@ -1357,36 +1507,100 @@ function WaitlistPage({
                 />
               </label>
             </div>
-            {error && <ApiAlert>{error}</ApiAlert>}
-            <button className="primary" type="submit">
-              Alătură-te listei
+            <label>
+              Cerințe suplimentare (JSON)
+              <textarea
+                rows={4}
+                value={requirementsText}
+                onChange={(event) => setRequirementsText(event.target.value)}
+                placeholder="{}"
+              />
+            </label>
+            {actionError && <ApiAlert>{actionError}</ApiAlert>}
+            <button className="primary" type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? 'Se salvează...'
+                : editingId
+                  ? 'Salvează modificările'
+                  : 'Alătură-te listei'}
             </button>
+            {editingId && (
+              <button
+                className="outline"
+                type="button"
+                onClick={resetForm}
+                disabled={isSubmitting}
+              >
+                Anulează editarea
+              </button>
+            )}
           </form>
           <section className="waitlist-list">
             <div className="section-title">
               <div>
                 <h2>Preferințele tale</h2>
-                <p>{entries.length} înregistrări active sau recente</p>
+                <p>{entries.length} înregistrări</p>
               </div>
+              <button
+                className="outline"
+                type="button"
+                onClick={() => void refresh()}
+                disabled={isLoading}
+              >
+                Reîmprospătează
+              </button>
             </div>
-            {entries.length === 0 ? (
+            <div className="waitlist-filters">
+              <label>
+                Resursă
+                <select
+                  value={resourceFilter}
+                  onChange={(event) => setResourceFilter(event.target.value)}
+                >
+                  <option value="">Toate resursele</option>
+                  {resources.map((resource) => (
+                    <option key={resource.id} value={resource.id}>
+                      {resource.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Stare
+                <select
+                  value={statusFilter}
+                  onChange={(event) =>
+                    setStatusFilter(
+                      event.target.value as WaitlistEntryStatus | '',
+                    )
+                  }
+                >
+                  <option value="">Toate stările</option>
+                  {Object.entries(statusLabels).map(([status, label]) => (
+                    <option key={status} value={status}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {loadError && <ApiAlert>{loadError}</ApiAlert>}
+            {actionError && <ApiAlert>{actionError}</ApiAlert>}
+            {notice && <p role="status">{notice}</p>}
+            {isLoading ? (
+              <p role="status">Se încarcă lista de așteptare...</p>
+            ) : loadError && entries.length === 0 ? null : entries.length ===
+              0 ? (
               <EmptyPanel icon="users" title="Nu ai preferințe în listă">
                 Completează formularul pentru a fi notificat când apare loc.
               </EmptyPanel>
             ) : (
               entries.map((entry) => {
-                const statusLabel =
-                  entry.status === 'waiting'
-                    ? 'Așteaptă disponibilitate'
-                    : entry.status === 'notified'
-                      ? 'Interval disponibil'
-                      : entry.status === 'confirmed'
-                        ? 'Rezervat'
-                        : 'Retras';
+                const statusLabel = statusLabels[entry.status];
                 return (
                   <article className="waitlist-card" key={entry.id}>
                     <div className="waitlist-position">
-                      {entry.position ? (
+                      {entry.position != null ? (
                         <>
                           <strong>{entry.position}</strong>
                           <span>în listă</span>
@@ -1455,6 +1669,11 @@ function WaitlistPage({
                           făcută în timp util.
                         </p>
                       )}
+                      {Object.keys(entry.requirements).length > 0 && (
+                        <p className="waitlist-description">
+                          Cerințe: {JSON.stringify(entry.requirements)}
+                        </p>
+                      )}
                     </div>
                     <div className="waitlist-actions">
                       {entry.status === 'notified' && (
@@ -1476,12 +1695,21 @@ function WaitlistPage({
                         <button
                           className="outline"
                           type="button"
-                          onClick={async () => {
-                            await removeWaitlistEntry(entry.id);
-                            await refresh();
-                          }}
+                          onClick={() => editEntry(entry)}
                         >
-                          Retrage
+                          Modifică preferințele
+                        </button>
+                      )}
+                      {['waiting', 'notified'].includes(entry.status) && (
+                        <button
+                          className="outline"
+                          type="button"
+                          onClick={() => void withdrawEntry(entry.id)}
+                          disabled={pendingEntryId === entry.id}
+                        >
+                          {pendingEntryId === entry.id
+                            ? 'Se retrage...'
+                            : 'Retrage'}
                         </button>
                       )}
                     </div>
@@ -1897,8 +2125,10 @@ function SimplePage({
 function BookingModal({
   close,
   preset,
+  onBooked,
 }: {
   close: () => void;
+  onBooked: () => void;
   preset: {
     resourceId: string;
     startsAt: string;
@@ -1934,6 +2164,7 @@ function BookingModal({
         endsAt: new Date(endsAt).toISOString(),
         purpose,
       });
+      onBooked();
       setSubmitted(true);
     } catch (requestError) {
       setSubmitError(
@@ -2251,6 +2482,7 @@ function Application() {
   const { user, isLoading, error, login, register, logout } = useAuth();
   const [page, setPage] = useState<Page>('dashboard');
   const [booking, setBooking] = useState(false);
+  const [waitlistRefreshKey, setWaitlistRefreshKey] = useState(0);
   const [bookingPreset, setBookingPreset] = useState<{
     resourceId: string;
     startsAt: string;
@@ -2260,7 +2492,7 @@ function Application() {
     resources: calendarResources,
     loading: calendarResourcesLoading,
     error: calendarResourcesError,
-  } = useResourceList({ pageSize: 100 });
+  } = useResourceList({ pageSize: 100 }, false, Boolean(user));
   const [selectedResourceId, setSelectedResourceId] = useState<string | null>(
     null,
   );
@@ -2395,13 +2627,14 @@ function Application() {
             resources={calendarResources}
             resourcesLoading={calendarResourcesLoading}
             resourcesError={calendarResourcesError}
-            onBook={(preset) => {
-              if (user.role === 'user') {
-                setBookingPreset(preset ?? null);
-                setBooking(true);
-              }
-            }}
-            userRole={user.role}
+            onBook={
+              user.role === 'user'
+                ? (preset) => {
+                    setBookingPreset(preset ?? null);
+                    setBooking(true);
+                  }
+                : undefined
+            }
           />
         )}{' '}
         {currentPage === 'bookings' && (
@@ -2412,6 +2645,7 @@ function Application() {
         )}{' '}
         {currentPage === 'waitlist' && (
           <WaitlistPage
+            refreshKey={waitlistRefreshKey}
             onBook={(preset) => {
               setBookingPreset(preset ?? null);
               if (user.role === 'user') setBooking(true);
@@ -2433,7 +2667,11 @@ function Application() {
         )}
       </div>
       {booking && (
-        <BookingModal close={() => setBooking(false)} preset={bookingPreset} />
+        <BookingModal
+          close={() => setBooking(false)}
+          preset={bookingPreset}
+          onBooked={() => setWaitlistRefreshKey((key) => key + 1)}
+        />
       )}
     </div>
   );

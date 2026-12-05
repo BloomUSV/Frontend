@@ -1456,10 +1456,35 @@ textarea {
   font-weight: 600;
 }
 .waitlist-form select,
-.waitlist-form input {
+.waitlist-form input,
+.waitlist-form textarea {
   width: 100%;
-  height: 42px;
+  min-height: 42px;
   padding: 0 11px;
+  font-size: 12px;
+}
+.waitlist-form textarea {
+  padding: 10px 11px;
+  resize: vertical;
+  font-family: monospace;
+}
+.waitlist-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.waitlist-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #4f5d73;
+  font-size: 11px;
+  font-weight: 600;
+}
+.waitlist-filters select {
+  min-height: 38px;
+  padding: 0 10px;
   font-size: 12px;
 }
 .waitlist-time-grid {
@@ -1470,6 +1495,10 @@ textarea {
 .waitlist-form .primary {
   width: 100%;
   margin-top: 18px;
+}
+.waitlist-form .outline {
+  width: 100%;
+  margin-top: 8px;
 }
 .waitlist-list {
   min-width: 0;
@@ -1563,6 +1592,9 @@ textarea {
   }
 }
 @media (max-width: 650px) {
+  .waitlist-filters {
+    grid-template-columns: 1fr;
+  }
   .waitlist-card {
     grid-template-columns: 56px minmax(0, 1fr);
   }
