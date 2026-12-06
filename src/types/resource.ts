@@ -186,6 +186,9 @@ export type ReservationInput = {
   userId?: string;
 };
 
+export type WaitlistEntryStatus =
+  'waiting' | 'notified' | 'confirmed' | 'expired';
+
 export type WaitlistEntry = {
   id: string;
   userId: string;
@@ -193,11 +196,17 @@ export type WaitlistEntry = {
   desiredStart: string;
   desiredEnd: string;
   requirements: Record<string, unknown>;
-  status: 'waiting' | 'notified' | 'confirmed' | 'expired';
+  status: WaitlistEntryStatus;
   resourceName?: string | null;
   position?: number | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type WaitlistEntryInput = {
+  desiredStart: string;
+  desiredEnd: string;
+  requirements: Record<string, unknown>;
 };
 
 export type Notification = {
