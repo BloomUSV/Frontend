@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getCalendarEvents } from '../services/calendarService';
 import type {
   CalendarEvent,
@@ -12,6 +12,7 @@ const DAY_START_HOUR = 6;
 const DAY_END_HOUR = 22;
 const SLOT_MINUTES = 30;
 const SLOT_HEIGHT_PX = 60;
+const WEEK_SLOT_HEIGHT_PX = 40;
 
 function formatTime(date: Date): string {
   return date.toLocaleTimeString('ro-RO', {
@@ -30,6 +31,9 @@ function addDays(date: Date, days: number): Date {
   const r = new Date(date);
   r.setDate(r.getDate() + days);
   return r;
+}
+function addMonths(date: Date, months: number): Date {
+  return new Date(date.getFullYear(), date.getMonth() + months, 1);
 }
 function startOfDay(date: Date): Date {
   const r = new Date(date);
@@ -60,10 +64,44 @@ function generateTimeSlots(): TimeSlot[] {
   }
   return slots;
 }
-function timeToSlotOffset(date: Date): number {
-  const sod = startOfDay(date);
-  const mins = date.getHours() * 60 + date.getMinutes() - DAY_START_HOUR * 60;
-  return (mins / SLOT_MINUTES) * SLOT_HEIGHT_PX;
+function getEventLayout(
+  event: CalendarEvent,
+  day: Date,
+  slotHeight = SLOT_HEIGHT_PX,
+) {
+  const dayStart = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate(),
+    DAY_START_HOUR,
+  );
+  const dayEnd = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate(),
+    DAY_END_HOUR,
+  );
+  const eventStart = new Date(event.startsAt);
+  const eventEnd = new Date(event.endsAt);
+  const visibleStart = new Date(
+    Math.max(eventStart.getTime(), dayStart.getTime()),
+  );
+  const visibleEnd = new Date(Math.min(eventEnd.getTime(), dayEnd.getTime()));
+
+  if (visibleEnd <= visibleStart) return null;
+
+  return {
+    top:
+      ((visibleStart.getTime() - dayStart.getTime()) /
+        (SLOT_MINUTES * 60_000)) *
+      slotHeight,
+    height: Math.max(
+      24,
+      ((visibleEnd.getTime() - visibleStart.getTime()) /
+        (SLOT_MINUTES * 60_000)) *
+        slotHeight,
+    ),
+  };
 }
 function isSameDay(a: Date, b: Date): boolean {
   return (
@@ -94,12 +132,11 @@ type CalendarProps = {
   resources: Resource[];
   resourcesLoading: boolean;
   resourcesError: string | null;
-  onBook: (preset?: {
+  onBook?: (preset: {
     resourceId: string;
     startsAt: string;
     endsAt: string;
   }) => void;
-  userRole: 'user' | 'manager' | 'administrator';
 };
 
 export default function Calendar({
@@ -107,13 +144,12 @@ export default function Calendar({
   resourcesLoading,
   resourcesError,
   onBook,
-  userRole,
 }: CalendarProps) {
   const [view, setView] = useState<CalendarView>('week');
   const [selectedResource, setSelectedResource] = useState<Resource | null>(
     null,
   );
-  const [viewDate, setViewDate] = useState(startOfWeek(new Date()));
+  const [viewDate, setViewDate] = useState(startOfDay(new Date()));
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<{
@@ -123,11 +159,11 @@ export default function Calendar({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timeSlots = useMemo(() => generateTimeSlots(), []);
-  const isManager = userRole === 'manager';
   const viewStart = useMemo(() => {
     if (view === 'day') return startOfDay(viewDate);
     if (view === 'week') return startOfWeek(viewDate);
-    return startOfDay(new Date(viewDate.getFullYear(), viewDate.getMonth(), 1));
+    const firstDay = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1);
+    return startOfWeek(firstDay);
   }, [view, viewDate]);
   const viewEnd = useMemo(() => {
     if (view === 'day') {
@@ -140,11 +176,18 @@ export default function Calendar({
       e.setDate(e.getDate() + 7);
       return e;
     }
-    return new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1);
+    const lastDay = new Date(
+      viewDate.getFullYear(),
+      viewDate.getMonth() + 1,
+      0,
+    );
+    return addDays(startOfWeek(lastDay), 7);
   }, [view, viewDate, viewStart]);
   useEffect(() => {
     if (!selectedResource) {
       setEvents([]);
+      setLoading(false);
+      setError(null);
       return;
     }
     setLoading(true);
@@ -159,59 +202,59 @@ export default function Calendar({
       controller.signal,
     )
       .then((data) => {
-        setEvents(data);
-        setLoading(false);
+        if (!controller.signal.aborted) setEvents(data);
       })
       .catch((err: unknown) => {
-        if ((err as { name?: string }).name === 'AbortError') return;
+        if (controller.signal.aborted) return;
         setError(
           err instanceof Error
             ? err.message
             : 'Nu am putut încărca evenimentele.',
         );
-        setLoading(false);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
   }, [selectedResource, viewStart, viewEnd]);
   const handlePrev = useCallback(() => {
+    setSelectedSlot(null);
     setViewDate((d) => {
       if (view === 'day') return addDays(d, -1);
       if (view === 'week') return addDays(d, -7);
-      return addDays(d, -30);
+      return addMonths(d, -1);
     });
   }, [view]);
   const handleNext = useCallback(() => {
+    setSelectedSlot(null);
     setViewDate((d) => {
       if (view === 'day') return addDays(d, 1);
       if (view === 'week') return addDays(d, 7);
-      return addDays(d, 30);
+      return addMonths(d, 1);
     });
   }, [view]);
   const handleToday = useCallback(() => {
-    setViewDate(startOfWeek(new Date()));
+    setSelectedSlot(null);
+    setViewDate(startOfDay(new Date()));
   }, []);
   const handleDayClick = useCallback(
-    (day: Date, slotIndex: number | null) => {
-      if (!selectedResource) return;
-      const slot = slotIndex !== null ? timeSlots[slotIndex] : null;
-      const start = slot
-        ? new Date(
-            day.getFullYear(),
-            day.getMonth(),
-            day.getDate(),
-            slot.start.getHours(),
-            slot.start.getMinutes(),
-          )
-        : startOfDay(day);
-      const end = slot
-        ? new Date(
-            day.getFullYear(),
-            day.getMonth(),
-            day.getDate(),
-            slot.end.getHours(),
-            slot.end.getMinutes(),
-          )
-        : new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+    (day: Date, slotIndex: number) => {
+      if (!selectedResource || !onBook) return;
+      const slot = timeSlots[slotIndex];
+      const start = new Date(
+        day.getFullYear(),
+        day.getMonth(),
+        day.getDate(),
+        slot.start.getHours(),
+        slot.start.getMinutes(),
+      );
+      const end = new Date(
+        day.getFullYear(),
+        day.getMonth(),
+        day.getDate(),
+        slot.end.getHours(),
+        slot.end.getMinutes(),
+      );
       setSelectedSlot({ start, end, day });
       onBook({
         resourceId: selectedResource.id,
@@ -222,12 +265,13 @@ export default function Calendar({
     [selectedResource, timeSlots, onBook],
   );
   const isSelectedSlot = useCallback(
-    (day: Date, slotIndex: number | null) => {
+    (day: Date, slotIndex: number) => {
       if (!selectedSlot) return false;
-      const slotStart = slotIndex !== null ? timeSlots[slotIndex]?.start : null;
+      const slotStart = timeSlots[slotIndex]?.start;
       return (
         isSameDay(day, selectedSlot.day) &&
-        (!slotStart || slotStart.getTime() === selectedSlot.start.getTime())
+        slotStart?.getHours() === selectedSlot.start.getHours() &&
+        slotStart?.getMinutes() === selectedSlot.start.getMinutes()
       );
     },
     [selectedSlot, timeSlots],
@@ -240,13 +284,12 @@ export default function Calendar({
       return days;
     }
     const days: Date[] = [];
-    const first = startOfDay(
-      new Date(viewDate.getFullYear(), viewDate.getMonth(), 1),
-    );
+    const first = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1);
     const start = startOfWeek(first);
-    const end = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0);
+    const last = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0);
+    const end = addDays(startOfWeek(last), 7);
     let current = start;
-    while (current <= end) {
+    while (current < end) {
       days.push(new Date(current));
       current = addDays(current, 1);
     }
@@ -318,7 +361,10 @@ export default function Calendar({
               <button
                 key={v}
                 className={`view-btn ${view === v ? 'active' : ''}`}
-                onClick={() => setView(v)}
+                onClick={() => {
+                  setSelectedSlot(null);
+                  setView(v);
+                }}
                 aria-pressed={view === v}
               >
                 {v === 'day' ? 'Zi' : v === 'week' ? 'Săptămână' : 'Lună'}
@@ -362,19 +408,32 @@ export default function Calendar({
               </option>
             ))}
           </select>
-          {isManager && (
-            <button className="maintenance-btn" title="Gestionare mentenanță">
-              ⚠
-            </button>
-          )}
         </div>
+      </div>
+      <div className="calendar-legend" aria-label="Legendă calendar">
+        <span>
+          <i className="legend-swatch legend-available" />
+          Disponibil
+        </span>
+        <span>
+          <i className="legend-swatch legend-reservation" />
+          Rezervat
+        </span>
+        <span>
+          <i className="legend-swatch legend-maintenance" />
+          Mentenanță
+        </span>
       </div>
       {resourcesError && (
         <div className="calendar-error" role="alert">
           {resourcesError}
         </div>
       )}
-      {error && <div className="calendar-error">{error}</div>}
+      {error && (
+        <div className="calendar-error" role="alert">
+          {error}
+        </div>
+      )}
       {!selectedResource ? (
         <div className="calendar-empty">
           <p>
@@ -387,23 +446,21 @@ export default function Calendar({
         <>
           {view === 'day' && (
             <DayView
-              resource={selectedResource}
               day={startOfDay(viewDate)}
               events={events}
               timeSlots={timeSlots}
               loading={loading}
-              onDayClick={handleDayClick}
+              onDayClick={onBook ? handleDayClick : undefined}
               isSelectedSlot={isSelectedSlot}
             />
           )}
           {view === 'week' && (
             <WeekView
-              resource={selectedResource}
               days={dayColumns as Date[]}
               events={events}
               timeSlots={timeSlots}
               loading={loading}
-              onDayClick={handleDayClick}
+              onDayClick={onBook ? handleDayClick : undefined}
               isSelectedSlot={isSelectedSlot}
             />
           )}
@@ -412,7 +469,11 @@ export default function Calendar({
               days={dayColumns as Date[]}
               events={events}
               isCurrentMonth={isCurrentMonth}
-              onDayClick={(day) => handleDayClick(day, null)}
+              onDayClick={(day) => {
+                setSelectedSlot(null);
+                setViewDate(startOfDay(day));
+                setView('day');
+              }}
             />
           )}
         </>
@@ -422,7 +483,6 @@ export default function Calendar({
 }
 
 function DayView({
-  resource,
   day,
   events,
   timeSlots,
@@ -430,86 +490,101 @@ function DayView({
   onDayClick,
   isSelectedSlot,
 }: {
-  resource: Resource;
   day: Date;
   events: CalendarEvent[];
   timeSlots: TimeSlot[];
   loading: boolean;
-  onDayClick: (day: Date, slotIndex: number | null) => void;
-  isSelectedSlot: (day: Date, slotIndex: number | null) => boolean;
+  onDayClick?: (day: Date, slotIndex: number) => void;
+  isSelectedSlot: (day: Date, slotIndex: number) => boolean;
 }) {
   const dayEvents = useMemo(() => eventsOnDay(events, day), [events, day]);
   if (loading) {
-    return <div className="calendar-loading">Se încarcă evenimentele…</div>;
+    return (
+      <div className="calendar-loading" role="status">
+        Se încarcă evenimentele…
+      </div>
+    );
   }
   const totalHeight = timeSlots.length * SLOT_HEIGHT_PX;
   return (
     <div className="calendar-day-view">
       <div className="day-view-grid">
         <div className="time-axis">
+          <div className="time-axis-header" aria-hidden="true" />
           {timeSlots.map((slot) => (
             <div key={slot.label} className="time-slot-label">
               {slot.label}
             </div>
           ))}
         </div>
-        <div className="day-view-body" style={{ height: `${totalHeight}px` }}>
-          {timeSlots.map((slot, index) => {
-            const slotStart = new Date(
-              day.getFullYear(),
-              day.getMonth(),
-              day.getDate(),
-              slot.start.getHours(),
-              slot.start.getMinutes(),
-            );
-            const slotEnd = new Date(
-              day.getFullYear(),
-              day.getMonth(),
-              day.getDate(),
-              slot.end.getHours(),
-              slot.end.getMinutes(),
-            );
-            const free = isTimeSlotFree(slotStart, slotEnd, dayEvents);
-            const selected = isSelectedSlot(day, index);
-            return (
-              <div
-                key={index}
-                className={`free-slot ${free ? 'free' : 'occupied'} ${selected ? 'selected' : ''}`}
-                style={{
-                  top: `${index * SLOT_HEIGHT_PX}px`,
-                  height: `${SLOT_HEIGHT_PX}px`,
-                }}
-                onClick={free ? () => onDayClick(day, index) : undefined}
-              />
-            );
-          })}
-          {dayEvents.map((event) => {
-            const evStart = new Date(event.startsAt);
-            const evEnd = new Date(event.endsAt);
-            const top = timeToSlotOffset(evStart);
-            const height = Math.max(
-              SLOT_HEIGHT_PX,
-              ((evEnd.getTime() - evStart.getTime()) / (SLOT_MINUTES * 60000)) *
-                SLOT_HEIGHT_PX,
-            );
-            const isMaintenance = event.type === 'maintenance';
-            return (
-              <div
-                key={event.id}
-                className={`calendar-event ${isMaintenance ? 'event-maintenance' : 'event-reservation'}`}
-                style={{ top: `${top}px`, height: `${height}px` }}
-                title={`${event.title} — ${formatTime(evStart)}–${formatTime(evEnd)}${event.reason ? `\n${event.reason}` : ''}`}
-              >
-                <div className="event-title">{event.title}</div>
-                <div className="event-time">
-                  {formatTime(evStart)} – {formatTime(evEnd)}
+        <div className="day-column">
+          <div className="day-column-header">
+            {formatDayHeader(day)} <span>{day.getDate()}</span>
+          </div>
+          <div
+            className="day-column-body day-view-body"
+            style={{ height: `${totalHeight}px` }}
+          >
+            {timeSlots.map((slot, index) => {
+              const slotStart = new Date(
+                day.getFullYear(),
+                day.getMonth(),
+                day.getDate(),
+                slot.start.getHours(),
+                slot.start.getMinutes(),
+              );
+              const slotEnd = new Date(
+                day.getFullYear(),
+                day.getMonth(),
+                day.getDate(),
+                slot.end.getHours(),
+                slot.end.getMinutes(),
+              );
+              const free = isTimeSlotFree(slotStart, slotEnd, dayEvents);
+              const selected = isSelectedSlot(day, index);
+              return (
+                <div
+                  key={index}
+                  className={`free-slot ${free ? 'free' : 'occupied'} ${free && onDayClick ? 'bookable' : ''} ${selected ? 'selected' : ''}`}
+                  style={{
+                    top: `${index * SLOT_HEIGHT_PX}px`,
+                    height: `${SLOT_HEIGHT_PX}px`,
+                  }}
+                  onClick={
+                    free && onDayClick
+                      ? () => onDayClick(day, index)
+                      : undefined
+                  }
+                />
+              );
+            })}
+            {dayEvents.map((event) => {
+              const evStart = new Date(event.startsAt);
+              const evEnd = new Date(event.endsAt);
+              const layout = getEventLayout(event, day);
+              if (!layout) return null;
+              const isMaintenance = event.type === 'maintenance';
+              return (
+                <div
+                  key={event.id}
+                  className={`calendar-event ${isMaintenance ? 'event-maintenance' : 'event-reservation'}`}
+                  style={{
+                    top: `${layout.top}px`,
+                    height: `${layout.height}px`,
+                  }}
+                  title={`${event.title} — ${formatTime(evStart)}–${formatTime(evEnd)}${event.reason ? `\n${event.reason}` : ''}`}
+                >
+                  <div className="event-title">{event.title}</div>
+                  <div className="event-time">
+                    {formatTime(evStart)} – {formatTime(evEnd)}
+                  </div>
+                  {isMaintenance && event.reason && (
+                    <div className="event-reason">{event.reason}</div>
+                  )}
                 </div>
-                {isMaintenance && event.reason && (
-                  <div className="event-reason">{event.reason}</div>
-                )}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>
@@ -517,7 +592,6 @@ function DayView({
 }
 
 function WeekView({
-  resource,
   days,
   events,
   timeSlots,
@@ -525,18 +599,21 @@ function WeekView({
   onDayClick,
   isSelectedSlot,
 }: {
-  resource: Resource;
   days: Date[];
   events: CalendarEvent[];
   timeSlots: TimeSlot[];
   loading: boolean;
-  onDayClick: (day: Date, slotIndex: number | null) => void;
-  isSelectedSlot: (day: Date, slotIndex: number | null) => boolean;
+  onDayClick?: (day: Date, slotIndex: number) => void;
+  isSelectedSlot: (day: Date, slotIndex: number) => boolean;
 }) {
   if (loading) {
-    return <div className="calendar-loading">Se încarcă evenimentele…</div>;
+    return (
+      <div className="calendar-loading" role="status">
+        Se încarcă evenimentele…
+      </div>
+    );
   }
-  const totalHeight = timeSlots.length * SLOT_HEIGHT_PX;
+  const totalHeight = timeSlots.length * WEEK_SLOT_HEIGHT_PX;
   const eventsByDay = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>();
     days.forEach((d) => {
@@ -548,6 +625,7 @@ function WeekView({
     <div className="calendar-week-view">
       <div className="week-view-grid">
         <div className="time-axis">
+          <div className="time-axis-header" aria-hidden="true" />
           {timeSlots.map((slot) => (
             <div key={slot.label} className="time-slot-label">
               {slot.label}
@@ -585,31 +663,37 @@ function WeekView({
                   return (
                     <div
                       key={index}
-                      className={`free-slot ${free ? 'free' : 'occupied'} ${selected ? 'selected' : ''}`}
+                      className={`free-slot ${free ? 'free' : 'occupied'} ${free && onDayClick ? 'bookable' : ''} ${selected ? 'selected' : ''}`}
                       style={{
-                        top: `${index * SLOT_HEIGHT_PX}px`,
-                        height: `${SLOT_HEIGHT_PX}px`,
+                        top: `${index * WEEK_SLOT_HEIGHT_PX}px`,
+                        height: `${WEEK_SLOT_HEIGHT_PX}px`,
                       }}
-                      onClick={free ? () => onDayClick(day, index) : undefined}
+                      onClick={
+                        free && onDayClick
+                          ? () => onDayClick(day, index)
+                          : undefined
+                      }
                     />
                   );
                 })}
                 {dayEvents.map((event) => {
                   const evStart = new Date(event.startsAt);
                   const evEnd = new Date(event.endsAt);
-                  const top = timeToSlotOffset(evStart);
-                  const height = Math.max(
-                    SLOT_HEIGHT_PX,
-                    ((evEnd.getTime() - evStart.getTime()) /
-                      (SLOT_MINUTES * 60000)) *
-                      SLOT_HEIGHT_PX,
+                  const layout = getEventLayout(
+                    event,
+                    day,
+                    WEEK_SLOT_HEIGHT_PX,
                   );
+                  if (!layout) return null;
                   const isMaintenance = event.type === 'maintenance';
                   return (
                     <div
                       key={event.id}
                       className={`calendar-event ${isMaintenance ? 'event-maintenance' : 'event-reservation'}`}
-                      style={{ top: `${top}px`, height: `${height}px` }}
+                      style={{
+                        top: `${layout.top}px`,
+                        height: `${layout.height}px`,
+                      }}
                       title={`${event.title} — ${formatTime(evStart)}–${formatTime(evEnd)}${event.reason ? `\n${event.reason}` : ''}`}
                     >
                       <div className="event-title">{event.title}</div>
@@ -667,20 +751,38 @@ function MonthView({
               const dayEvents = eventsOnDay(events, day);
               const today = isSameDay(day, new Date());
               const current = isCurrentMonth(day);
+              const dateLabel = day.toLocaleDateString('ro-RO', {
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+              });
               return (
-                <div
+                <button
+                  type="button"
                   key={day.toDateString()}
                   className={`month-cell ${!current ? 'other-month' : ''} ${today ? 'today' : ''} ${dayEvents.length > 0 ? 'has-events' : ''}`}
+                  aria-label={`Vezi disponibilitatea pentru ${dateLabel}${dayEvents.length ? `, ${dayEvents.length} evenimente` : ''}`}
                   onClick={() => onDayClick(day)}
                 >
                   <span className="month-day-number">{day.getDate()}</span>
-                  {dayEvents.map((e) => (
+                  {dayEvents.length > 0 && (
                     <span
-                      key={e.id}
-                      className={`month-event-dot ${e.type === 'maintenance' ? 'event-maintenance' : 'event-reservation'}`}
-                    />
-                  ))}
-                </div>
+                      className={`month-event-summary ${dayEvents[0].type === 'maintenance' ? 'event-maintenance' : 'event-reservation'}`}
+                      aria-hidden="true"
+                      title={dayEvents[0].title}
+                    >
+                      <span className="month-event-title">
+                        {dayEvents[0].title}
+                      </span>
+                      {dayEvents.length > 1 && (
+                        <span className="month-event-count">
+                          +{dayEvents.length - 1}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </button>
               );
             })}
           </div>

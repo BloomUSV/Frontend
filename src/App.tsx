@@ -2,10 +2,13 @@ import {
   lazy,
   Suspense,
   useCallback,
+  createContext,
+  useContext,
   useEffect,
   useMemo,
   useState,
 } from 'react';
+import axios from 'axios';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useResourceList } from './hooks/useResourceList';
 import { getApiErrorMessage } from './services/apiError';
@@ -24,10 +27,9 @@ import {
   updateWaitlistEntry,
 } from './services/waitlistService';
 import {
-  listNotifications,
-  markAllNotificationsRead,
-  markNotificationRead,
-} from './services/notificationService';
+  NotificationsProvider,
+  useNotifications,
+} from './context/NotificationsContext';
 import { createFeedback, listFeedback } from './services/feedbackService';
 import {
   createRule,
@@ -86,6 +88,8 @@ type IconName =
   | 'arrow'
   | 'close'
   | 'logout';
+
+const NotificationsNavigationContext = createContext<() => void>(() => {});
 
 const paths: Record<IconName, React.ReactNode> = {
   grid: (
@@ -279,6 +283,8 @@ function Header({
   subtitle?: string;
   onBook?: () => void;
 }) {
+  const openNotifications = useContext(NotificationsNavigationContext);
+  const { unreadCount } = useNotifications();
   return (
     <header className="topbar">
       <div>
@@ -286,8 +292,16 @@ function Header({
         {subtitle && <p>{subtitle}</p>}
       </div>
       <div className="header-actions">
-        <button className="icon-button" aria-label="Notificări">
+        <button
+          className="icon-button"
+          type="button"
+          aria-label={
+            unreadCount ? `Notificări, ${unreadCount} necitite` : 'Notificări'
+          }
+          onClick={openNotifications}
+        >
           <Icon name="bell" />
+          {unreadCount > 0 && <b>{unreadCount > 99 ? '99+' : unreadCount}</b>}
         </button>
         {onBook && (
           <button className="primary" onClick={onBook}>
@@ -637,7 +651,7 @@ function Catalog({
             ))}
           </div>
         )}
-        <div className="resource-pagination">
+        <div className="catalog-pagination">
           <button
             className="outline"
             disabled={loading || page <= 1}
@@ -899,7 +913,30 @@ function Reservations({
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
   const minDateTime = getCurrentDateTimeMinimum();
+  const normalizedSearch = search.trim().toLocaleLowerCase('ro-RO');
+  const visibleReservations = reservations.filter((reservation) => {
+    if (!normalizedSearch) return true;
+    const startsAt = new Date(reservation.startsAt);
+    const endsAt = new Date(reservation.endsAt);
+    const searchableText = [
+      reservation.purpose,
+      reservation.teamName,
+      reservation.status,
+      reservation.id,
+      reservation.userId,
+      reservation.resourceId,
+      reservation.startsAt,
+      reservation.endsAt,
+      startsAt.toLocaleString('ro-RO'),
+      endsAt.toLocaleString('ro-RO'),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLocaleLowerCase('ro-RO');
+    return searchableText.includes(normalizedSearch);
+  });
   useEffect(() => {
     listReservations(role === 'user' ? 'own' : 'all')
       .then(setReservations)
@@ -933,6 +970,16 @@ function Reservations({
         items.map((item) => (item.id === id ? updated : item)),
       );
     } catch (requestError) {
+      if (
+        axios.isAxiosError<{ code?: string }>(requestError) &&
+        requestError.response?.data.code === 'RESERVATION_EXPIRED'
+      ) {
+        setReservations((items) =>
+          items.map((item) =>
+            item.id === id ? { ...item, status: 'expired' } : item,
+          ),
+        );
+      }
       setError(
         getApiErrorMessage(
           requestError,
@@ -960,136 +1007,200 @@ function Reservations({
       <main className="content">
         {loading && <p role="status">Se încarcă rezervările...</p>}
         {error && <ApiAlert>{error}</ApiAlert>}
+        {reservations.length > 0 && (
+          <div className="reservation-search">
+            <label className="searchbox">
+              <Icon name="search" />
+              <input
+                type="search"
+                aria-label="Caută rezervări"
+                placeholder="Caută după scop, perioadă sau stare..."
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <span>
+              {visibleReservations.length} din {reservations.length} rezervări
+            </span>
+          </div>
+        )}
         {!loading && reservations.length === 0 && (
           <EmptyPanel icon="calendar" title="Nu există rezervări">
             Rezervările tale vor apărea aici.
           </EmptyPanel>
         )}
-        {reservations.map((reservation) => (
-          <div className="panel" key={reservation.id}>
-            <h2>{reservation.purpose || 'Rezervare resursă'}</h2>
-            <p>
-              {new Date(reservation.startsAt).toLocaleString('ro-RO')}
-              {' – '}
-              {new Date(reservation.endsAt).toLocaleString('ro-RO')}
-            </p>
-            <Badge type={reservation.status}>{reservation.status}</Badge>
-            {role === 'user' &&
-              ['pending', 'confirmed'].includes(reservation.status) &&
-              editingId !== reservation.id && (
-                <button
-                  className="outline"
-                  type="button"
-                  onClick={() => {
-                    setEditingId(reservation.id);
-                    setEditStart(toLocalInput(reservation.startsAt));
-                    setEditEnd(toLocalInput(reservation.endsAt));
-                  }}
-                >
-                  Modifică
-                </button>
-              )}
-            {editingId === reservation.id && (
-              <form
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  try {
-                    const updated = await updateReservation(reservation.id, {
-                      startsAt: new Date(editStart).toISOString(),
-                      endsAt: new Date(editEnd).toISOString(),
-                    });
-                    setReservations((items) =>
-                      items.map((item) =>
-                        item.id === reservation.id ? updated : item,
-                      ),
-                    );
-                    setEditingId(null);
-                  } catch (requestError) {
-                    setError(
-                      getApiErrorMessage(
-                        requestError,
-                        'Rezervarea nu a putut fi modificată',
-                      ),
-                    );
-                  }
-                }}
-              >
-                <label>
-                  Început
-                  <input
-                    required
-                    type="datetime-local"
-                    min={minDateTime}
-                    value={editStart}
-                    onChange={(event) => setEditStart(event.target.value)}
-                  />
-                </label>
-                <label>
-                  Sfârșit
-                  <input
-                    required
-                    type="datetime-local"
-                    min={getNextDateTimeInputValue(editStart) || minDateTime}
-                    value={editEnd}
-                    onChange={(event) => setEditEnd(event.target.value)}
-                  />
-                </label>
-                <button className="primary" type="submit">
-                  Salvează
-                </button>
-                <button
-                  className="outline"
-                  type="button"
-                  onClick={() => setEditingId(null)}
-                >
-                  Renunță
-                </button>
-              </form>
-            )}
-            {role === 'user' &&
-              ['pending', 'confirmed'].includes(reservation.status) && (
-                <button
-                  className="outline"
-                  type="button"
-                  onClick={() => cancel(reservation.id)}
-                >
-                  Anulează
-                </button>
-              )}
-            {role === 'manager' &&
-              ['pending', 'confirmed'].includes(reservation.status) && (
-                <button
-                  className="outline"
-                  type="button"
-                  onClick={() => cancel(reservation.id)}
-                >
-                  Anulează rezervarea
-                </button>
-              )}
-            {role === 'manager' && reservation.status === 'pending' && (
-              <>
-                <button
-                  className="primary"
-                  type="button"
-                  disabled={reviewingId === reservation.id}
-                  onClick={() => review(reservation.id, 'confirmed')}
-                >
-                  {reviewingId === reservation.id
-                    ? 'Se procesează...'
-                    : 'Confirmă'}
-                </button>
-                <button
-                  className="outline"
-                  type="button"
-                  disabled={reviewingId === reservation.id}
-                  onClick={() => review(reservation.id, 'rejected')}
-                >
-                  Respinge
-                </button>
-              </>
-            )}
-          </div>
-        ))}
+        {!loading &&
+          reservations.length > 0 &&
+          visibleReservations.length === 0 && (
+            <EmptyPanel icon="search" title="Nu am găsit rezervări">
+              Încearcă alt scop, interval sau stare.
+            </EmptyPanel>
+          )}
+        <div className="reservations-list">
+          {visibleReservations.map((reservation) => {
+            const startsAt = new Date(reservation.startsAt);
+            const endsAt = new Date(reservation.endsAt);
+            return (
+              <article className="panel reservation-card" key={reservation.id}>
+                <div className="reservation-card-head">
+                  <div>
+                    <span className="reservation-eyebrow">Rezervare</span>
+                    <h2>{reservation.purpose || 'Rezervare resursă'}</h2>
+                  </div>
+                  <Badge type={reservation.status}>
+                    {reservation.status === 'expired'
+                      ? 'Expirat'
+                      : reservation.status}
+                  </Badge>
+                </div>
+                <div className="reservation-interval">
+                  <div>
+                    <span>Început</span>
+                    <time dateTime={startsAt.toISOString()}>
+                      {startsAt.toLocaleString('ro-RO', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </time>
+                  </div>
+                  <div>
+                    <span>Sfârșit</span>
+                    <time dateTime={endsAt.toISOString()}>
+                      {endsAt.toLocaleString('ro-RO', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}
+                    </time>
+                  </div>
+                </div>
+                {editingId === reservation.id && (
+                  <form
+                    className="reservation-edit-form"
+                    onSubmit={async (event) => {
+                      event.preventDefault();
+                      try {
+                        const updated = await updateReservation(
+                          reservation.id,
+                          {
+                            startsAt: new Date(editStart).toISOString(),
+                            endsAt: new Date(editEnd).toISOString(),
+                          },
+                        );
+                        setReservations((items) =>
+                          items.map((item) =>
+                            item.id === reservation.id ? updated : item,
+                          ),
+                        );
+                        setEditingId(null);
+                      } catch (requestError) {
+                        setError(
+                          getApiErrorMessage(
+                            requestError,
+                            'Rezervarea nu a putut fi modificată',
+                          ),
+                        );
+                      }
+                    }}
+                  >
+                    <label>
+                      Început
+                      <input
+                        required
+                        type="datetime-local"
+                        min={minDateTime}
+                        value={editStart}
+                        onChange={(event) => setEditStart(event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Sfârșit
+                      <input
+                        required
+                        type="datetime-local"
+                        min={
+                          getNextDateTimeInputValue(editStart) || minDateTime
+                        }
+                        value={editEnd}
+                        onChange={(event) => setEditEnd(event.target.value)}
+                      />
+                    </label>
+                    <div className="reservation-actions">
+                      <button className="primary" type="submit">
+                        Salvează
+                      </button>
+                      <button
+                        className="outline"
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                      >
+                        Renunță
+                      </button>
+                    </div>
+                  </form>
+                )}
+                <div className="reservation-actions">
+                  {role === 'user' &&
+                    ['pending', 'confirmed'].includes(reservation.status) &&
+                    editingId !== reservation.id && (
+                      <button
+                        className="outline"
+                        type="button"
+                        onClick={() => {
+                          setEditingId(reservation.id);
+                          setEditStart(toLocalInput(reservation.startsAt));
+                          setEditEnd(toLocalInput(reservation.endsAt));
+                        }}
+                      >
+                        Modifică
+                      </button>
+                    )}
+                  {role === 'user' &&
+                    ['pending', 'confirmed'].includes(reservation.status) && (
+                      <button
+                        className="outline"
+                        type="button"
+                        onClick={() => cancel(reservation.id)}
+                      >
+                        Anulează
+                      </button>
+                    )}
+                  {role === 'manager' &&
+                    ['pending', 'confirmed'].includes(reservation.status) && (
+                      <button
+                        className="outline"
+                        type="button"
+                        onClick={() => cancel(reservation.id)}
+                      >
+                        Anulează rezervarea
+                      </button>
+                    )}
+                  {role === 'manager' && reservation.status === 'pending' && (
+                    <>
+                      <button
+                        className="primary"
+                        type="button"
+                        disabled={reviewingId === reservation.id}
+                        onClick={() => review(reservation.id, 'confirmed')}
+                      >
+                        {reviewingId === reservation.id
+                          ? 'Se procesează...'
+                          : 'Confirmă'}
+                      </button>
+                      <button
+                        className="outline"
+                        type="button"
+                        disabled={reviewingId === reservation.id}
+                        onClick={() => review(reservation.id, 'rejected')}
+                      >
+                        Respinge
+                      </button>
+                    </>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
       </main>
     </>
   );
@@ -1146,22 +1257,46 @@ function Feedback({
 
   const historyList =
     history.length === 0 ? (
-      <p>Nu există feedback înregistrat.</p>
+      <p className="feedback-empty">Nu există feedback înregistrat.</p>
     ) : (
-      history.map((item) => (
-        <div key={item.id}>
-          <strong>
-            {'★'.repeat(item.rating)}
-            {'☆'.repeat(5 - item.rating)}
-          </strong>
-          <p>
-            {isReviewer ? `${item.userName ?? 'Utilizator'} · ` : ''}
-            {item.resourceName ?? 'Resursă'}
-          </p>
-          <p>{item.message}</p>
-          <small>{new Date(item.createdAt).toLocaleString('ro-RO')}</small>
-        </div>
-      ))
+      history.map((item) => {
+        const createdAt = new Date(item.createdAt);
+        return (
+          <article className="feedback-entry" key={item.id}>
+            <div className="feedback-entry-header">
+              <div className="feedback-entry-context">
+                {isReviewer && (
+                  <strong className="feedback-author">
+                    {item.userName ?? 'Utilizator'}
+                  </strong>
+                )}
+                <span className="feedback-resource">
+                  {item.resourceName ?? 'Resursă'}
+                </span>
+              </div>
+              <time
+                className="feedback-date"
+                dateTime={createdAt.toISOString()}
+              >
+                {createdAt.toLocaleDateString('ro-RO', {
+                  dateStyle: 'medium',
+                })}
+              </time>
+            </div>
+            <div
+              className="feedback-entry-rating"
+              aria-label={`Evaluare: ${item.rating} din 5`}
+            >
+              <span aria-hidden="true">
+                {'★'.repeat(item.rating)}
+                {'☆'.repeat(5 - item.rating)}
+              </span>
+              <span>{item.rating}/5</span>
+            </div>
+            <p className="feedback-entry-message">{item.message}</p>
+          </article>
+        );
+      })
     );
 
   return (
@@ -1178,14 +1313,25 @@ function Feedback({
       <main className="content">
         {error && <ApiAlert>{error}</ApiAlert>}
         {isReviewer ? (
-          <div className="panel">
-            <h2>Feedback primit</h2>
-            {historyList}
-          </div>
+          <section className="panel feedback-history">
+            <div className="feedback-section-heading">
+              <div>
+                <h2>Feedback primit</h2>
+                <p>Mesaje și evaluări trimise de utilizatori.</p>
+              </div>
+              <span className="feedback-count">{history.length}</span>
+            </div>
+            <div className="feedback-history-list">{historyList}</div>
+          </section>
         ) : (
-          <div className="detail-columns">
-            <form className="panel feedback" onSubmit={submit}>
-              <h2>Trimite feedback</h2>
+          <div className="feedback-layout">
+            <form className="panel feedback feedback-form" onSubmit={submit}>
+              <div className="feedback-section-heading">
+                <div>
+                  <h2>Trimite feedback</h2>
+                  <p>Ajută-ne să îmbunătățim resursele și serviciul.</p>
+                </div>
+              </div>
               {sent ? (
                 <div className="success-box">
                   <Icon name="check" size={32} />
@@ -1217,7 +1363,7 @@ function Feedback({
                   </label>
                   <label>
                     Evaluare
-                    <div className="rating">
+                    <div className="rating" role="group" aria-label="Evaluare">
                       {[1, 2, 3, 4, 5].map((x) => (
                         <button
                           type="button"
@@ -1248,10 +1394,16 @@ function Feedback({
                 </>
               )}
             </form>
-            <div className="panel">
-              <h2>Istoric feedback</h2>
-              {historyList}
-            </div>
+            <section className="panel feedback-history">
+              <div className="feedback-section-heading">
+                <div>
+                  <h2>Istoricul tău</h2>
+                  <p>Feedback-ul trimis de tine.</p>
+                </div>
+                <span className="feedback-count">{history.length}</span>
+              </div>
+              <div className="feedback-history-list">{historyList}</div>
+            </section>
           </div>
         )}
       </main>
@@ -1727,68 +1879,159 @@ function WaitlistPage({
 function UserAdministration() {
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const refresh = () =>
-    listUsers()
-      .then(setUsers)
-      .catch((requestError) =>
-        setError(
-          getApiErrorMessage(requestError, 'Utilizatorii nu pot fi încărcați'),
-        ),
-      );
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    pageSize: 20,
+    totalItems: 0,
+    totalPages: 0,
+  });
   useEffect(() => {
-    refresh();
-  }, []);
+    let active = true;
+    const timer = window.setTimeout(
+      () => {
+        setLoading(true);
+        setError(null);
+        listUsers({
+          page,
+          pageSize: 20,
+          search: search.trim() || undefined,
+        })
+          .then((result) => {
+            if (!active) return;
+            setUsers(result.data);
+            setPagination(result.pagination);
+          })
+          .catch((requestError) => {
+            if (active) {
+              setError(
+                getApiErrorMessage(
+                  requestError,
+                  'Utilizatorii nu pot fi încărcați',
+                ),
+              );
+            }
+          })
+          .finally(() => {
+            if (active) setLoading(false);
+          });
+      },
+      search ? 250 : 0,
+    );
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [page, reloadKey, search]);
   return (
-    <div className="panel">
-      <h2>Utilizatori și roluri</h2>
+    <section className="panel user-administration">
+      <div className="panel-head user-administration-heading">
+        <div>
+          <h2>Utilizatori și roluri</h2>
+          <p>Gestionează rolurile și accesul conturilor.</p>
+        </div>
+        <span className="admin-user-count">{pagination.totalItems}</span>
+      </div>
       {error && <ApiAlert>{error}</ApiAlert>}
-      {users.map((account) => (
-        <div key={account.id}>
-          <strong>{account.fullName}</strong>
-          <p>{account.email}</p>
-          <select
-            value={account.role}
-            onChange={async (event) => {
-              await updateUser(account.id, {
-                role: event.target.value as AuthUser['role'],
-              });
-              await refresh();
-            }}
-          >
-            <option value="user">User</option>
-            <option value="manager">Manager</option>
-            <option value="administrator">Administrator</option>
-          </select>
+      <label className="searchbox user-admin-search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label="Caută utilizatori"
+          placeholder="Caută după nume sau e-mail..."
+          maxLength={200}
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }}
+        />
+      </label>
+      {loading ? (
+        <p className="admin-users-empty" role="status">
+          Se încarcă utilizatorii...
+        </p>
+      ) : users.length === 0 ? (
+        <p className="admin-users-empty">
+          {search.trim()
+            ? 'Niciun utilizator nu corespunde căutării.'
+            : 'Nu există conturi de afișat.'}
+        </p>
+      ) : (
+        <div className="user-administration-list">
+          {users.map((account) => (
+            <article className="admin-user-row" key={account.id}>
+              <div className="admin-user-identity">
+                <strong>{account.fullName}</strong>
+                <span>{account.email}</span>
+              </div>
+              <div className="admin-user-actions">
+                <label>
+                  Rol
+                  <select
+                    value={account.role}
+                    onChange={async (event) => {
+                      await updateUser(account.id, {
+                        role: event.target.value as AuthUser['role'],
+                      });
+                      setReloadKey((value) => value + 1);
+                    }}
+                  >
+                    <option value="user">User</option>
+                    <option value="manager">Manager</option>
+                    <option value="administrator">Administrator</option>
+                  </select>
+                </label>
+                <button
+                  className="outline"
+                  type="button"
+                  onClick={async () => {
+                    await updateUser(account.id, {
+                      isActive: !account.isActive,
+                    });
+                    setReloadKey((value) => value + 1);
+                  }}
+                >
+                  {account.isActive ? 'Dezactivează' : 'Activează'}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {pagination.totalPages > 1 && (
+        <div className="admin-user-pagination">
           <button
             className="outline"
             type="button"
-            onClick={async () => {
-              await updateUser(account.id, { isActive: !account.isActive });
-              await refresh();
-            }}
+            disabled={loading || page <= 1}
+            onClick={() => setPage((current) => current - 1)}
           >
-            {account.isActive ? 'Dezactivează' : 'Activează'}
+            Înapoi
+          </button>
+          <span>
+            Pagina {pagination.page} din {pagination.totalPages}
+          </span>
+          <button
+            className="outline"
+            type="button"
+            disabled={loading || page >= pagination.totalPages}
+            onClick={() => setPage((current) => current + 1)}
+          >
+            Înainte
           </button>
         </div>
-      ))}
-    </div>
+      )}
+    </section>
   );
 }
 
 function NotificationsPage({ onBook }: { onBook?: () => void }) {
-  const [items, setItems] = useState<import('./types/resource').Notification[]>(
-    [],
-  );
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    listNotifications()
-      .then(setItems)
-      .catch((requestError) =>
-        setError(
-          getApiErrorMessage(requestError, 'Nu am putut încărca notificările'),
-        ),
-      );
-  }, []);
+  const { items, loading, error, markRead, markAllRead, unreadCount } =
+    useNotifications();
   return (
     <>
       <Header
@@ -1801,37 +2044,27 @@ function NotificationsPage({ onBook }: { onBook?: () => void }) {
         <button
           className="outline"
           type="button"
-          onClick={async () => {
-            await markAllNotificationsRead();
-            setItems((values) =>
-              values.map((item) => ({
-                ...item,
-                isRead: true,
-              })),
-            );
-          }}
+          disabled={unreadCount === 0}
+          onClick={() => void markAllRead()}
         >
           Marchează toate citite
         </button>
-        {items.length === 0 ? (
+        {loading && <p role="status">Se încarcă notificările...</p>}
+        {!loading && items.length === 0 ? (
           <EmptyPanel icon="bell" title="Nu există notificări">
             Actualizările vor apărea aici.
           </EmptyPanel>
         ) : (
+          !loading &&
           items.map((item) => (
-            <div
+            <button
               className={`notification-card ${item.isRead ? '' : 'unread'}`}
               key={item.id}
-              onClick={async () => {
-                await markNotificationRead(item.id);
-                setItems((values) =>
-                  values.map((value) =>
-                    value.id === item.id ? { ...value, isRead: true } : value,
-                  ),
-                );
-              }}
+              type="button"
+              disabled={item.isRead}
+              onClick={() => void markRead(item.id)}
             >
-              <div className="notification-icon">
+              <span className="notification-icon">
                 <Icon
                   name={
                     item.type === 'slot_available'
@@ -1844,13 +2077,13 @@ function NotificationsPage({ onBook }: { onBook?: () => void }) {
                   }
                   size={18}
                 />
-              </div>
-              <div className="notification-main">
+              </span>
+              <span className="notification-main">
                 <strong>{item.message}</strong>
-                <p>{new Date(item.createdAt).toLocaleString('ro-RO')}</p>
-              </div>
+                <span>{new Date(item.createdAt).toLocaleString('ro-RO')}</span>
+              </span>
               {!item.isRead && <span className="notification-dot" />}
-            </div>
+            </button>
           ))
         )}
       </main>
@@ -2480,6 +2713,7 @@ function Logo() {
 
 function Application() {
   const { user, isLoading, error, login, register, logout } = useAuth();
+  const { unreadCount, refresh: refreshNotifications } = useNotifications();
   const [page, setPage] = useState<Page>('dashboard');
   const [booking, setBooking] = useState(false);
   const [waitlistRefreshKey, setWaitlistRefreshKey] = useState(0);
@@ -2500,6 +2734,11 @@ function Application() {
     page === 'admin' && !['manager', 'administrator'].includes(user?.role ?? '')
       ? 'dashboard'
       : page;
+  useEffect(() => {
+    if (currentPage === 'notifications') {
+      void refreshNotifications();
+    }
+  }, [currentPage, refreshNotifications]);
   const title = useMemo(() => {
     if (currentPage === 'admin' && user?.role === 'manager') {
       return 'Gestionarea resurselor';
@@ -2551,136 +2790,154 @@ function Application() {
       : undefined;
 
   return (
-    <div className="app-shell">
-      <aside>
-        <div className="brand">
-          <Logo />
-          <div>
-            <strong>Research Resource</strong>
-            <span>Manager · USV</span>
+    <NotificationsNavigationContext.Provider
+      value={() => setPage('notifications')}
+    >
+      <div className="app-shell">
+        <aside>
+          <div className="brand">
+            <Logo />
+            <div>
+              <strong>Research Resource</strong>
+              <span>Manager · USV</span>
+            </div>
           </div>
-        </div>
-        <div className="workspace">
-          <span>SPAȚIU DE LUCRU</span>
-          <strong>Universitatea „Ștefan cel Mare”</strong>
-          <small>Cercetare & Inovare · Suceava</small>
-        </div>
-        <nav aria-label="Navigare principală">
-          {visibleNav.map((n) => (
-            <button
-              key={n.page}
-              className={currentPage === n.page ? 'active' : ''}
-              onClick={() => setPage(n.page)}
-            >
-              <Icon name={n.icon} />
-              <span>{n.label}</span>
+          <div className="workspace">
+            <span>SPAȚIU DE LUCRU</span>
+            <strong>Universitatea „Ștefan cel Mare”</strong>
+            <small>Cercetare & Inovare · Suceava</small>
+          </div>
+          <nav aria-label="Navigare principală">
+            {visibleNav.map((n) => (
+              <button
+                key={n.page}
+                className={currentPage === n.page ? 'active' : ''}
+                onClick={() => setPage(n.page)}
+              >
+                <Icon name={n.icon} />
+                <span>{n.label}</span>
+                {n.page === 'notifications' && unreadCount > 0 && (
+                  <b>{unreadCount > 99 ? '99+' : unreadCount}</b>
+                )}
+              </button>
+            ))}
+          </nav>
+          <div className="user">
+            <div className="avatar">
+              {user.fullName
+                .split(' ')
+                .map((part) => part[0])
+                .slice(0, 2)
+                .join('')
+                .toUpperCase()}
+            </div>
+            <div>
+              <strong>{user.fullName}</strong>
+              <span>
+                {user.role === 'administrator'
+                  ? 'Administrator'
+                  : user.role === 'manager'
+                    ? 'Manager'
+                    : 'Cercetător'}
+              </span>
+            </div>
+            <button onClick={handleLogout} title="Deconectare">
+              <Icon name="logout" />
             </button>
-          ))}
-        </nav>
-        <div className="user">
-          <div className="avatar">
-            {user.fullName
-              .split(' ')
-              .map((part) => part[0])
-              .slice(0, 2)
-              .join('')
-              .toUpperCase()}
           </div>
-          <div>
-            <strong>{user.fullName}</strong>
-            <span>
-              {user.role === 'administrator'
-                ? 'Administrator'
-                : user.role === 'manager'
-                  ? 'Manager'
-                  : 'Cercetător'}
-            </span>
-          </div>
-          <button onClick={handleLogout} title="Deconectare">
-            <Icon name="logout" />
-          </button>
-        </div>
-      </aside>
-      <div className="main-view" aria-label={title}>
-        {currentPage === 'dashboard' && (
-          <Dashboard
-            go={setPage}
-            onBook={openBooking}
-            onSelectResource={handleSelectResource}
-          />
-        )}{' '}
-        {currentPage === 'catalog' && (
-          <Catalog
-            onBook={openBooking}
-            onSelectResource={handleSelectResource}
-          />
-        )}{' '}
-        {currentPage === 'detail' && (
-          <Detail
-            resourceId={selectedResourceId}
-            go={setPage}
-            onBook={openBooking}
-          />
-        )}{' '}
-        {currentPage === 'calendar' && (
-          <Calendar
-            resources={calendarResources}
-            resourcesLoading={calendarResourcesLoading}
-            resourcesError={calendarResourcesError}
-            onBook={
-              user.role === 'user'
-                ? (preset) => {
-                    setBookingPreset(preset ?? null);
-                    setBooking(true);
+        </aside>
+        <div className="main-view" aria-label={title}>
+          {currentPage === 'dashboard' && (
+            <Dashboard
+              go={setPage}
+              onBook={openBooking}
+              onSelectResource={handleSelectResource}
+            />
+          )}{' '}
+          {currentPage === 'catalog' && (
+            <Catalog
+              onBook={openBooking}
+              onSelectResource={handleSelectResource}
+            />
+          )}{' '}
+          {currentPage === 'detail' && (
+            <Detail
+              resourceId={selectedResourceId}
+              go={setPage}
+              onBook={openBooking}
+            />
+          )}{' '}
+          {currentPage === 'calendar' && (
+            <>
+              <Header
+                title="Calendar disponibilitate"
+                subtitle="Vezi intervalele libere și ocupate pentru fiecare resursă."
+                onBook={openBooking}
+              />
+              <main className="content calendar-content">
+                <Calendar
+                  resources={calendarResources}
+                  resourcesLoading={calendarResourcesLoading}
+                  resourcesError={calendarResourcesError}
+                  onBook={
+                    user.role === 'user'
+                      ? (preset) => {
+                          setBookingPreset(preset ?? null);
+                          setBooking(true);
+                        }
+                      : undefined
                   }
-                : undefined
-            }
-          />
-        )}{' '}
-        {currentPage === 'bookings' && (
-          <Reservations onBook={openBooking} role={user.role} />
-        )}{' '}
-        {currentPage === 'feedback' && (
-          <Feedback onBook={openBooking} role={user.role} />
-        )}{' '}
-        {currentPage === 'waitlist' && (
-          <WaitlistPage
-            refreshKey={waitlistRefreshKey}
-            onBook={(preset) => {
-              setBookingPreset(preset ?? null);
-              if (user.role === 'user') setBooking(true);
-            }}
-          />
-        )}
-        {currentPage === 'notifications' && (
-          <NotificationsPage onBook={openBooking} />
-        )}
-        {currentPage === 'rules' && (
-          <RulesPage onBook={openBooking} role={user.role} />
-        )}
-        {(['admin'] as const).includes(currentPage as never) && (
-          <SimplePage
-            id={currentPage as keyof typeof simplePages}
-            onBook={openBooking}
-            role={user.role}
+                />
+              </main>
+            </>
+          )}{' '}
+          {currentPage === 'bookings' && (
+            <Reservations onBook={openBooking} role={user.role} />
+          )}{' '}
+          {currentPage === 'feedback' && (
+            <Feedback onBook={openBooking} role={user.role} />
+          )}{' '}
+          {currentPage === 'waitlist' && (
+            <WaitlistPage
+              refreshKey={waitlistRefreshKey}
+              onBook={(preset) => {
+                setBookingPreset(preset ?? null);
+                if (user.role === 'user') setBooking(true);
+              }}
+            />
+          )}
+          {currentPage === 'notifications' && (
+            <NotificationsPage onBook={openBooking} />
+          )}
+          {currentPage === 'rules' && (
+            <RulesPage onBook={openBooking} role={user.role} />
+          )}
+          {(['admin'] as const).includes(currentPage as never) && (
+            <SimplePage
+              id={currentPage as keyof typeof simplePages}
+              onBook={openBooking}
+              role={user.role}
+            />
+          )}
+        </div>
+        {booking && (
+          <BookingModal
+            close={() => setBooking(false)}
+            preset={bookingPreset}
+            onBooked={() => setWaitlistRefreshKey((key) => key + 1)}
           />
         )}
       </div>
-      {booking && (
-        <BookingModal
-          close={() => setBooking(false)}
-          preset={bookingPreset}
-          onBooked={() => setWaitlistRefreshKey((key) => key + 1)}
-        />
-      )}
-    </div>
+    </NotificationsNavigationContext.Provider>
   );
 }
 
 export default function App() {
   return (
     <AuthProvider>
-      <Application />
+      <NotificationsProvider>
+        <Application />
+      </NotificationsProvider>
     </AuthProvider>
   );
 }

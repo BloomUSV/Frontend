@@ -1,5 +1,10 @@
 .resource-management {
-  margin-bottom: 20px;
+  margin-bottom: 0;
+}
+
+.resource-management > .panel-head {
+  flex-wrap: wrap;
+  gap: 16px;
 }
 
 .resource-management > .MuiAlert-root + .MuiAlert-root {
@@ -38,8 +43,10 @@
 
 .resource-management-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   flex: none;
-  gap: 4px;
+  gap: 8px;
 }
 
 .resource-loading,

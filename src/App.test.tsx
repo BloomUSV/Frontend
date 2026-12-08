@@ -1,13 +1,21 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App';
 import { useAuth } from './context/AuthContext';
 import { useResourceList } from './hooks/useResourceList';
 import * as reservationService from './services/reservationService';
+import * as notificationService from './services/notificationService';
+import * as userService from './services/userService';
 import * as waitlistService from './services/waitlistService';
-import type { AuthUser } from './types/resource';
+import type { AuthUser, Notification, Reservation } from './types/resource';
 
 vi.mock('./context/AuthContext', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => (
@@ -27,7 +35,10 @@ vi.mock('./hooks/useResourceList', () => ({
 }));
 
 vi.mock('./services/userService', () => ({
-  listUsers: vi.fn().mockResolvedValue([]),
+  listUsers: vi.fn().mockResolvedValue({
+    data: [],
+    pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 0 },
+  }),
   updateUser: vi.fn().mockResolvedValue({}),
 }));
 
@@ -44,6 +55,12 @@ vi.mock('./services/waitlistService', () => ({
   listWaitlist: vi.fn().mockResolvedValue([]),
   removeWaitlistEntry: vi.fn(),
   updateWaitlistEntry: vi.fn(),
+}));
+
+vi.mock('./services/notificationService', () => ({
+  listNotifications: vi.fn().mockResolvedValue([]),
+  markNotificationRead: vi.fn().mockResolvedValue(undefined),
+  markAllNotificationsRead: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('./components/ResourceManagement', () => ({
@@ -91,6 +108,120 @@ function renderUnauthenticated(
 describe('role-based navigation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(notificationService.listNotifications).mockResolvedValue([]);
+    vi.mocked(notificationService.markNotificationRead).mockResolvedValue(
+      undefined,
+    );
+    vi.mocked(notificationService.markAllNotificationsRead).mockResolvedValue(
+      undefined,
+    );
+    vi.mocked(userService.listUsers).mockResolvedValue({
+      data: [],
+      pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 0 },
+    });
+  });
+
+  it('opens notifications from the bell and marks an unread item read', async () => {
+    const notification: Notification = {
+      id: 'notification-1',
+      userId: user.id,
+      reservationId: null,
+      message: 'Rezervarea ta a fost confirmată.',
+      type: 'booking_confirmed',
+      isRead: false,
+      createdAt: '2026-11-20T10:00:00Z',
+    };
+    vi.mocked(notificationService.listNotifications).mockResolvedValue([
+      notification,
+    ]);
+
+    renderAs('user');
+    const bell = await screen.findByRole('button', {
+      name: 'Notificări, 1 necitite',
+    });
+    fireEvent.click(bell);
+
+    const item = await screen.findByRole('button', {
+      name: /Rezervarea ta a fost confirmată/,
+    });
+    fireEvent.click(item);
+
+    await waitFor(() => {
+      expect(notificationService.markNotificationRead).toHaveBeenCalledWith(
+        notification.id,
+      );
+      expect(
+        within(screen.getByRole('banner')).getByRole('button', {
+          name: 'Notificări',
+        }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('shows an API error when marking a notification as read fails', async () => {
+    vi.mocked(notificationService.listNotifications).mockResolvedValue([
+      {
+        id: 'notification-2',
+        userId: user.id,
+        reservationId: null,
+        message: 'Rezervarea ta a fost confirmată.',
+        type: 'booking_confirmed',
+        isRead: false,
+        createdAt: '2026-11-20T10:00:00Z',
+      },
+    ]);
+    vi.mocked(notificationService.markNotificationRead).mockRejectedValue(
+      new Error('Request failed'),
+    );
+
+    renderAs('user');
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Notificări, 1 necitite',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: /Rezervarea ta a fost confirmată/,
+      }),
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Request failed',
+    );
+  });
+
+  it('marks all notifications read and clears the unread badge', async () => {
+    vi.mocked(notificationService.listNotifications).mockResolvedValue([
+      {
+        id: 'notification-3',
+        userId: user.id,
+        reservationId: null,
+        message: 'Rezervarea ta a fost confirmată.',
+        type: 'booking_confirmed',
+        isRead: false,
+        createdAt: '2026-11-20T10:00:00Z',
+      },
+    ]);
+
+    renderAs('user');
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Notificări, 1 necitite',
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Marchează toate citite' }),
+    );
+
+    await waitFor(() => {
+      expect(notificationService.markAllNotificationsRead).toHaveBeenCalled();
+      expect(
+        within(screen.getByRole('banner')).getByRole('button', {
+          name: 'Notificări',
+        }),
+      ).toBeInTheDocument();
+    });
   });
 
   it('loads calendar resources only after authentication is available', () => {
@@ -178,6 +309,121 @@ describe('role-based navigation', () => {
     ).toBeInTheDocument();
   });
 
+  it('searches administrator user records by name or email', async () => {
+    vi.mocked(userService.listUsers).mockResolvedValue({
+      data: [
+        {
+          ...user,
+          id: 'target-user',
+          fullName: 'Ana Popescu',
+          email: 'ana@example.edu',
+        },
+      ],
+      pagination: { page: 1, pageSize: 20, totalItems: 1, totalPages: 1 },
+    });
+
+    renderAs('administrator');
+    fireEvent.click(
+      within(
+        screen.getByRole('navigation', { name: 'Navigare principală' }),
+      ).getByRole('button', { name: 'Administrare' }),
+    );
+
+    expect(await screen.findByText('Ana Popescu')).toBeInTheDocument();
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Caută utilizatori' }),
+      {
+        target: { value: 'ana@example.edu' },
+      },
+    );
+
+    await waitFor(() => {
+      expect(userService.listUsers).toHaveBeenLastCalledWith({
+        page: 1,
+        pageSize: 20,
+        search: 'ana@example.edu',
+      });
+    });
+  });
+
+  it('filters reservations by their purpose', async () => {
+    vi.mocked(reservationService.listReservations).mockResolvedValue([
+      {
+        id: 'reservation-microscopy',
+        userId: user.id,
+        resourceId: 'resource-1',
+        startsAt: '2026-12-01T10:00:00Z',
+        endsAt: '2026-12-01T11:00:00Z',
+        purpose: 'Microscopy',
+        teamName: null,
+        status: 'confirmed',
+        reviewedBy: null,
+        createdAt: '2026-11-20T10:00:00Z',
+        updatedAt: '2026-11-20T10:00:00Z',
+      },
+      {
+        id: 'reservation-calibration',
+        userId: user.id,
+        resourceId: 'resource-2',
+        startsAt: '2026-12-02T10:00:00Z',
+        endsAt: '2026-12-02T11:00:00Z',
+        purpose: 'Calibration',
+        teamName: null,
+        status: 'confirmed',
+        reviewedBy: null,
+        createdAt: '2026-11-20T10:00:00Z',
+        updatedAt: '2026-11-20T10:00:00Z',
+      },
+    ]);
+
+    renderAs('user');
+    fireEvent.click(
+      within(
+        screen.getByRole('navigation', { name: 'Navigare principală' }),
+      ).getByRole('button', { name: 'Rezervările mele' }),
+    );
+
+    expect(await screen.findByText('Microscopy')).toBeInTheDocument();
+    expect(await screen.findByText('Calibration')).toBeInTheDocument();
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Caută rezervări' }),
+      {
+        target: { value: 'calibration' },
+      },
+    );
+
+    expect(screen.getByText('Calibration')).toBeInTheDocument();
+    expect(screen.queryByText('Microscopy')).not.toBeInTheDocument();
+  });
+
+  it('labels expired reservations as Expirat', async () => {
+    const expiredReservation: Reservation = {
+      id: 'reservation-expired',
+      userId: user.id,
+      resourceId: 'resource-1',
+      startsAt: '2026-12-01T10:00:00Z',
+      endsAt: '2026-12-01T11:00:00Z',
+      purpose: 'Microscopy',
+      teamName: null,
+      status: 'expired',
+      reviewedBy: null,
+      createdAt: '2026-11-20T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    };
+    vi.mocked(reservationService.listReservations).mockResolvedValue([
+      expiredReservation,
+    ]);
+
+    renderAs('user');
+    fireEvent.click(
+      within(
+        screen.getByRole('navigation', { name: 'Navigare principală' }),
+      ).getByRole('button', { name: 'Rezervările mele' }),
+    );
+
+    expect(await screen.findByText('Expirat')).toBeInTheDocument();
+  });
+
   it('allows managers to confirm pending reservations', async () => {
     const pendingReservation = {
       id: 'reservation-1',
@@ -213,6 +459,48 @@ describe('role-based navigation', () => {
       'confirmed',
     );
     expect(await screen.findByText('confirmed')).toBeInTheDocument();
+  });
+
+  it('updates the reservation to Expirat after a late review conflict', async () => {
+    vi.mocked(reservationService.listReservations).mockResolvedValue([
+      {
+        id: 'reservation-late',
+        userId: user.id,
+        resourceId: 'resource-1',
+        startsAt: '2026-12-01T10:00:00Z',
+        endsAt: '2026-12-01T11:00:00Z',
+        purpose: 'Microscopy',
+        teamName: null,
+        status: 'pending',
+        reviewedBy: null,
+        createdAt: '2026-11-20T10:00:00Z',
+        updatedAt: '2026-11-20T10:00:00Z',
+      },
+    ]);
+    vi.mocked(reservationService.reviewReservation).mockRejectedValue(
+      Object.assign(new Error('Rezervarea a expirat.'), {
+        isAxiosError: true,
+        response: {
+          data: {
+            code: 'RESERVATION_EXPIRED',
+            message: 'Rezervarea a expirat și nu mai poate fi evaluată.',
+          },
+        },
+      }),
+    );
+
+    renderAs('manager');
+    fireEvent.click(
+      within(
+        screen.getByRole('navigation', { name: 'Navigare principală' }),
+      ).getByRole('button', { name: 'Rezervările mele' }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirmă' }));
+
+    expect(await screen.findByText('Expirat')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Rezervarea a expirat și nu mai poate fi evaluată.',
+    );
   });
 
   it('shows API errors when a manager cannot confirm a reservation', async () => {
@@ -272,8 +560,8 @@ describe('role-based navigation', () => {
       id: 'waitlist-1',
       userId: user.id,
       resourceId: 'resource-1',
-      desiredStart: '2026-12-01T10:00:00Z',
-      desiredEnd: '2026-12-01T11:00:00Z',
+      desiredStart: '2027-12-01T10:00:00Z',
+      desiredEnd: '2027-12-01T11:00:00Z',
       requirements: { gpuNodes: 4 },
       status: 'waiting' as const,
       resourceName: 'Microscope',
