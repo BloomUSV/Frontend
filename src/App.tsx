@@ -2359,9 +2359,11 @@ function BookingModal({
   close,
   preset,
   onBooked,
+  onViewReservations,
 }: {
   close: () => void;
   onBooked: () => void;
+  onViewReservations: () => void;
   preset: {
     resourceId: string;
     startsAt: string;
@@ -2431,7 +2433,7 @@ function BookingModal({
               Rezervarea a fost înregistrată și așteaptă aprobarea managerului.
               Te vom notifica imediat.
             </p>
-            <button className="primary full" onClick={close}>
+            <button className="primary full" onClick={onViewReservations}>
               Vezi rezervările mele
             </button>
           </div>
@@ -2788,6 +2790,18 @@ function Application() {
           setBooking(true);
         }
       : undefined;
+  // Deschide formularul de rezervare cu resursa curentă deja selectată
+  const openBookingForSelectedResource: (() => void) | undefined =
+    user.role === 'user'
+      ? () => {
+          setBookingPreset(
+            selectedResourceId
+              ? { resourceId: selectedResourceId, startsAt: '', endsAt: '' }
+              : null,
+          );
+          setBooking(true);
+        }
+      : undefined;
 
   return (
     <NotificationsNavigationContext.Provider
@@ -2864,7 +2878,7 @@ function Application() {
             <Detail
               resourceId={selectedResourceId}
               go={setPage}
-              onBook={openBooking}
+              onBook={openBookingForSelectedResource}
             />
           )}{' '}
           {currentPage === 'calendar' && (
@@ -2925,6 +2939,10 @@ function Application() {
             close={() => setBooking(false)}
             preset={bookingPreset}
             onBooked={() => setWaitlistRefreshKey((key) => key + 1)}
+            onViewReservations={() => {
+              setBooking(false);
+              setPage('bookings');
+            }}
           />
         )}
       </div>
