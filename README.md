@@ -26,3 +26,13 @@ Manager.
 
 The backend's `FRONTEND_ORIGIN` setting must match the exact origin used by
 the browser.
+
+## Security headers
+
+The Vite development server binds to `localhost` by default; set
+`FIGMA_DEV_SERVER_HOST` only when the development environment requires another
+interface. The development server and Vite preview send CSP, clickjacking,
+MIME-sniffing, and referrer-policy headers. These headers are not embedded in
+the static files produced by `pnpm build`; configure equivalent headers at the
+production hosting or reverse-proxy layer. The development CSP permits Vite's
+HMR requirements and is intentionally less restrictive than the preview CSP.

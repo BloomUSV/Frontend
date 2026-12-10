@@ -11,9 +11,15 @@ export type UserListResponse = {
   };
 };
 
-export async function listUsers() {
-  const response = await apiClient.get<UserListResponse>('/users');
-  return response.data.data;
+export async function listUsers(
+  params: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+  } = {},
+) {
+  const response = await apiClient.get<UserListResponse>('/users', { params });
+  return response.data;
 }
 
 export async function updateUser(

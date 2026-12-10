@@ -1,5 +1,10 @@
 {
+  "title": "Research Resource Manager | USV",
+  "language": "ro",
   "description": "Ajută echipele universitare să găsească și să rezerve echipamente, laboratoare și resurse HPC fără suprapuneri, cu instrumente de administrare și notificări.",
+  "icons": {
+    "icon": "/favicon.svg"
+  },
   "robots": {
     "index": false
   },
