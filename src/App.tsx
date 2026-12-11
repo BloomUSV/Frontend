@@ -2519,6 +2519,8 @@ function Login({
   onLogin,
   onRegister,
   initialError,
+  initialNotice,
+  verificationBusy,
 }: {
   onLogin: (email: string, password: string) => Promise<void>;
   onRegister: (
@@ -2527,6 +2529,8 @@ function Login({
     password: string,
   ) => Promise<void>;
   initialError: string | null;
+  initialNotice: string | null;
+  verificationBusy: boolean;
 }) {
   const [isRegistering, setIsRegistering] = useState(false);
   const [fullName, setFullName] = useState('');
@@ -2599,6 +2603,16 @@ function Login({
             : 'Autentifică-te folosind contul instituțional USV.'}
         </p>
         {error && <ApiAlert>{error}</ApiAlert>}
+        {initialNotice && (
+          <div className="email-verification-notice" role="status">
+            {initialNotice}
+          </div>
+        )}
+        {verificationBusy && (
+          <div className="email-verification-notice" role="status">
+            Se confirmă adresa de e-mail...
+          </div>
+        )}
         {isRegistering && (
           <label>
             Nume complet
@@ -2711,10 +2725,59 @@ function Logo() {
   );
 }
 
+function EmailVerificationSuccessDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <div
+      className="modal-backdrop"
+      onMouseDown={(event) =>
+        event.target === event.currentTarget && onClose()
+      }
+    >
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="email-verification-success-title"
+        aria-describedby="email-verification-success-description"
+      >
+        <div className="modal-success">
+          <div>
+            <Icon name="check" size={32} />
+          </div>
+          <h2 id="email-verification-success-title">
+            Adresa de e-mail a fost confirmată
+          </h2>
+          <p id="email-verification-success-description">
+            Confirmarea a reușit. Poți continua să folosești aplicația.
+          </p>
+          <button className="primary full" onClick={onClose}>
+            Continuă
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Application() {
-  const { user, isLoading, error, login, register, logout } = useAuth();
+  const {
+    user,
+    isLoading,
+    error,
+    login,
+    register,
+    verifyEmail,
+    resendEmailVerification,
+    logout,
+  } = useAuth();
   const { unreadCount, refresh: refreshNotifications } = useNotifications();
   const [page, setPage] = useState<Page>('dashboard');
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(
+    null,
+  );
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [verificationSuccessOpen, setVerificationSuccessOpen] =
+    useState(false);
   const [booking, setBooking] = useState(false);
   const [waitlistRefreshKey, setWaitlistRefreshKey] = useState(0);
   const [bookingPreset, setBookingPreset] = useState<{
@@ -2734,6 +2797,66 @@ function Application() {
     page === 'admin' && !['manager', 'administrator'].includes(user?.role ?? '')
       ? 'dashboard'
       : page;
+  useEffect(() => {
+    if (isLoading) {
+      return;
+    }
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const token = searchParams.get('verifyEmail');
+    if (!token) {
+      return;
+    }
+
+    searchParams.delete('verifyEmail');
+    const remainingQuery = searchParams.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${remainingQuery ? `?${remainingQuery}` : ''}${window.location.hash}`,
+    );
+
+    async function confirmEmail() {
+      setVerificationBusy(true);
+      setVerificationNotice(null);
+      try {
+        await verifyEmail(token);
+        setVerificationSuccessOpen(true);
+      } catch (verificationError: unknown) {
+        setVerificationNotice(
+          getApiErrorMessage(
+            verificationError,
+            'Nu am putut confirma adresa de e-mail. Solicită un link nou.',
+          ),
+        );
+      } finally {
+        setVerificationBusy(false);
+      }
+    }
+
+    void confirmEmail();
+  }, [isLoading, verifyEmail]);
+
+  async function handleResendVerification() {
+    setVerificationBusy(true);
+    setVerificationNotice(null);
+    try {
+      await resendEmailVerification();
+      setVerificationNotice(
+        'Cererea de retrimitere a fost înregistrată. În modul local, linkul apare în terminalul backendului; altfel verifică inbox-ul și folderul Spam.',
+      );
+    } catch (requestError: unknown) {
+      setVerificationNotice(
+        getApiErrorMessage(
+          requestError,
+          'Nu am putut retrimite linkul de confirmare.',
+        ),
+      );
+    } finally {
+      setVerificationBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (currentPage === 'notifications') {
       void refreshNotifications();
@@ -2755,14 +2878,23 @@ function Application() {
   }
   if (!user) {
     return (
-      <Login
-        onLogin={async (email, password) => {
-          await login(email, password);
-          setPage('dashboard');
-        }}
-        onRegister={register}
-        initialError={error}
-      />
+      <>
+        <Login
+          onLogin={async (email, password) => {
+            await login(email, password);
+            setPage('dashboard');
+          }}
+          onRegister={register}
+          initialError={error}
+          initialNotice={verificationNotice}
+          verificationBusy={verificationBusy}
+        />
+        {verificationSuccessOpen && (
+          <EmailVerificationSuccessDialog
+            onClose={() => setVerificationSuccessOpen(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -2847,6 +2979,36 @@ function Application() {
           </div>
         </aside>
         <div className="main-view" aria-label={title}>
+          {!user.emailVerified && (
+            <div className="email-verification-banner" role="status">
+              <div>
+                <strong>Confirmă adresa de e-mail</strong>
+                <span>
+                  Adresa {user.email} nu este confirmată. Poți folosi aplicația,
+                  dar notificările prin e-mail sunt oprite până la confirmare.
+                </span>
+              </div>
+              <div className="email-verification-actions">
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={verificationBusy}
+                >
+                  {verificationBusy ? 'Se trimite...' : 'Retrimite linkul'}
+                </button>
+              </div>
+            </div>
+          )}
+          {verificationBusy && (
+            <div className="email-verification-notice" role="status">
+              Se confirmă adresa de e-mail...
+            </div>
+          )}
+          {verificationNotice && (
+            <div className="email-verification-notice" role="status">
+              {verificationNotice}
+            </div>
+          )}
           {currentPage === 'dashboard' && (
             <Dashboard
               go={setPage}
@@ -2920,6 +3082,11 @@ function Application() {
             />
           )}
         </div>
+        {verificationSuccessOpen && (
+          <EmailVerificationSuccessDialog
+            onClose={() => setVerificationSuccessOpen(false)}
+          />
+        )}
         {booking && (
           <BookingModal
             close={() => setBooking(false)}
