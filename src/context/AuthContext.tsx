@@ -31,6 +31,10 @@ type AuthContextValue = {
     password: string,
   ) => Promise<void>;
 
+  verifyEmail: (token: string) => Promise<void>;
+
+  resendEmailVerification: () => Promise<void>;
+
   logout: () => Promise<void>;
 };
 
@@ -66,6 +70,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setIsLoading(false));
   }, []);
 
+  useEffect(() => {
+    if (!user || user.emailVerified) {
+      return;
+    }
+
+    async function refreshUnverifiedUser() {
+      try {
+        setUser(await authService.getCurrentUser());
+      } catch (requestError: unknown) {
+        if (
+          axios.isAxiosError(requestError) &&
+          requestError.response?.status === 401
+        ) {
+          setUser(null);
+          return;
+        }
+
+        setError(
+          getApiErrorMessage(
+            requestError,
+            'Nu am putut actualiza sesiunea.',
+          ),
+        );
+      }
+    }
+
+    window.addEventListener('focus', refreshUnverifiedUser);
+    return () => {
+      window.removeEventListener('focus', refreshUnverifiedUser);
+    };
+  }, [user]);
+
   const handleLogin = useCallback(async (email: string, password: string) => {
     setError(null);
 
@@ -82,6 +118,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  const handleVerifyEmail = useCallback(async (token: string) => {
+    await authService.verifyEmail(token);
+    setUser((currentUser) =>
+      currentUser ? { ...currentUser, emailVerified: true } : currentUser,
+    );
+  }, []);
+
+  const handleResendEmailVerification = useCallback(async () => {
+    await authService.resendEmailVerification();
+  }, []);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -104,6 +151,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error,
         login: handleLogin,
         register: handleRegister,
+        verifyEmail: handleVerifyEmail,
+        resendEmailVerification: handleResendEmailVerification,
         logout: handleLogout,
       }}
     >

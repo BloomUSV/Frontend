@@ -71,23 +71,27 @@ const user: AuthUser = {
   id: 'd1b3efc4-48f4-4ec1-9af0-47eccb939600',
   fullName: 'Andrei Ionescu',
   email: 'andrei@example.edu',
+  emailVerified: true,
   role: 'user',
   isActive: true,
   createdAt: '2025-01-15T10:00:00Z',
   updatedAt: '2025-01-15T10:00:00Z',
 };
 
-function renderAs(role: AuthUser['role']) {
+function renderAs(role: AuthUser['role'], emailVerified = true) {
+  const resendEmailVerification = vi.fn().mockResolvedValue(undefined);
   vi.mocked(useAuth).mockReturnValue({
-    user: { ...user, role },
+    user: { ...user, role, emailVerified },
     isLoading: false,
     error: null,
     login: vi.fn(),
     register: vi.fn(),
+    verifyEmail: vi.fn().mockResolvedValue(undefined),
+    resendEmailVerification,
     logout: vi.fn(),
   });
 
-  return render(<App />);
+  return { ...render(<App />), resendEmailVerification };
 }
 
 function renderUnauthenticated(
@@ -99,6 +103,8 @@ function renderUnauthenticated(
     error: null,
     login: vi.fn().mockResolvedValue(undefined),
     register,
+    verifyEmail: vi.fn().mockResolvedValue(undefined),
+    resendEmailVerification: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn(),
   });
 
@@ -119,6 +125,7 @@ describe('role-based navigation', () => {
       data: [],
       pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 0 },
     });
+
   });
 
   it('opens notifications from the bell and marks an unread item read', async () => {
@@ -139,6 +146,7 @@ describe('role-based navigation', () => {
     const bell = await screen.findByRole('button', {
       name: 'Notificări, 1 necitite',
     });
+
     fireEvent.click(bell);
 
     const item = await screen.findByRole('button', {
@@ -155,6 +163,63 @@ describe('role-based navigation', () => {
           name: 'Notificări',
         }),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('email verification notice', () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+    });
+
+    it('lets an unverified user request a new confirmation email', async () => {
+      const { resendEmailVerification } = renderAs('user', false);
+
+      expect(
+        screen.getByText(
+          /notificările prin e-mail sunt oprite până la confirmare/,
+        ),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retrimite linkul' }));
+
+      await waitFor(() => {
+        expect(resendEmailVerification).toHaveBeenCalledOnce();
+        expect(
+          screen.getByText(/linkul apare în terminalul backendului/),
+        ).toBeInTheDocument();
+      });
+    });
+
+    it('automatically confirms an email link and shows a success dialog', async () => {
+      const verifyEmail = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(useAuth).mockReturnValue({
+        user: { ...user, emailVerified: false },
+        isLoading: false,
+        error: null,
+        login: vi.fn(),
+        register: vi.fn(),
+        verifyEmail,
+        resendEmailVerification: vi.fn(),
+        logout: vi.fn(),
+      });
+      window.history.replaceState(null, '', '/?verifyEmail=one-time-token');
+
+      try {
+        render(<App />);
+
+        await waitFor(() => {
+          expect(verifyEmail).toHaveBeenCalledWith('one-time-token');
+        });
+        expect(
+          await screen.findByRole('dialog', {
+            name: 'Adresa de e-mail a fost confirmată',
+          }),
+        ).toBeInTheDocument();
+        expect(
+          screen.queryByRole('button', { name: 'Confirmă adresa' }),
+        ).not.toBeInTheDocument();
+      } finally {
+        window.history.replaceState(null, '', '/');
+      }
     });
   });
 
@@ -240,6 +305,8 @@ describe('role-based navigation', () => {
       error: null,
       login: vi.fn(),
       register: vi.fn(),
+      verifyEmail: vi.fn().mockResolvedValue(undefined),
+      resendEmailVerification: vi.fn().mockResolvedValue(undefined),
       logout: vi.fn(),
     });
     rerender(<App />);

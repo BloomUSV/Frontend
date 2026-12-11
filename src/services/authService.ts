@@ -29,6 +29,14 @@ export async function getCurrentUser() {
   return response.data;
 }
 
+export async function verifyEmail(token: string) {
+  await apiClient.post('/auth/verify-email', { token });
+}
+
+export async function resendEmailVerification() {
+  await apiClient.post('/auth/email-verification/resend');
+}
+
 export async function logout() {
   await apiClient.post('/auth/logout');
 }

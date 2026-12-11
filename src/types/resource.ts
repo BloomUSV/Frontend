@@ -71,6 +71,8 @@ export type AuthUser = {
 
   email: string;
 
+  emailVerified: boolean;
+
   role: 'user' | 'manager' | 'administrator';
 
   isActive: boolean;
